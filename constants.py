@@ -1,0 +1,2 @@
+SIZE = 3
+EMPTY, RED, BLUE = 0, 1, -1
