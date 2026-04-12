@@ -1,46 +1,35 @@
-from constants import SIZE, EMPTY, RED, BLUE
+from __future__ import annotations
+
+import numpy as np
+
+from core.config import GameConfig
+from core.game import ConnectNGame
+
+
+def _compat_game(board: np.ndarray | None = None) -> ConnectNGame:
+    if board is not None:
+        size = int(board.shape[0])
+        config = GameConfig(board_size=size, win_length=min(size, GameConfig().win_length))
+    else:
+        config = GameConfig()
+    return ConnectNGame(config)
+
+
 def drop_piece(board, y, x, player):
-    for z in range(SIZE):
-        if board[z][y][x] == EMPTY:
-            board[z][y][x] = player
-            return False, z
-    return True, None  #column full
-def _drop_piece(board, y,x):
-    for z in range(SIZE):
-        if board[z][y][x] == EMPTY:
-            return False, z
-    return True, None  #column full
-def check_diagonals(board, player,current_piece):
-    if current_piece[0]==current_piece[1]:
-        if all(board[i][i][current_piece[2]] == player for i in range(SIZE)):
-            return True
-    elif current_piece[0]+current_piece[1]==SIZE-1:
-        if all(board[i][SIZE-1-i][current_piece[2]] == player for i in range(SIZE)):
-            return True
-    if current_piece[1]==current_piece[2]:
-        if all(board[current_piece[0]][i][i] == player for i in range(SIZE)):
-            return True
-    elif current_piece[1]+current_piece[2]==SIZE-1:
-        if all(board[current_piece[0]][i][SIZE-1-i] == player for i in range(SIZE)):
-            return True
-    if current_piece[0]==current_piece[2]:
-        if all(board[i][current_piece[1]][i] == player for i in range(SIZE)):
-            return True
-    elif current_piece[0]+current_piece[2]==SIZE-1:
-        if all(board[SIZE-1-i][current_piece[1]][i] == player for i in range(SIZE)):
-            return True
-    return False
-def check_axis(board, player,current_piece):
-    if all(board[current_piece[0]][current_piece[1]][i] == player for i in range(SIZE)):
-        return True
-    if all(board[current_piece[0]][i][current_piece[2]] == player for i in range(SIZE)):
-        return True
-    if all(board[i][current_piece[1]][current_piece[2]] == player for i in range(SIZE)):
-        return True
-    return False
-def check_win(board, player,current_piece):
-    if check_diagonals(board, player,current_piece):
-        return True
-    elif check_axis(board, player,current_piece):
-        return True 
-    return False
+    game = _compat_game(np.asarray(board))
+    z = game.find_drop_z(np.asarray(board), y, x)
+    if z is None:
+        return True, None
+    board[z][y][x] = player
+    return False, z
+
+
+def _drop_piece(board, y, x):
+    game = _compat_game(np.asarray(board))
+    z = game.find_drop_z(np.asarray(board), y, x)
+    return (z is None), z
+
+
+def check_win(board, player, current_piece):
+    game = _compat_game(np.asarray(board))
+    return game.check_win_from_position(np.asarray(board), player, current_piece)

@@ -1,158 +1,220 @@
-# 3D Connect Four Game with Deep Q-Network (DQN)
+# 3D Connect-N with DQN
 
-This project implements a 3D Connect Four game with reinforcement learning using Deep Q-Network (DQN) to train an AI agent. The 3D Connect Four game extends the classic Connect Four concept to a three-dimensional grid where players aim to connect four pieces in a row in any direction (horizontal, vertical, or diagonal).
+This project implements a gravity-based `n x n x n` board game in which players win by connecting `WIN_LENGTH` pieces in a straight line in 3D. The codebase has been constructed around a single correct game engine, a cleaner DQN training pipeline, and a dataset workflow that supports offline pretraining plus online self-play.
 
-## Project Overview
+## Configure the Game
 
-The project combines game simulation, reinforcement learning, and deep learning techniques to train an AI agent capable of playing 3D Connect Four effectively. It includes mechanisms for generating training data, implementing game rules, and training the neural network using experience replay.
+Edit `constants.py` to change the main settings:
 
-## Primary Classes and Components
+- `BOARD_SIZE`: board dimension `n`
+- `WIN_LENGTH`: target line length
+- `SEARCH_ENABLED`: enable alpha-beta search on top of the network
+- `SEARCH_MAX_DEPTH`: default search depth cap
+- `SELF_PLAY_SEARCH_DEPTH`: search depth for online self-play
+- `INFERENCE_SEARCH_DEPTH`: search depth for gameplay
+- `EVAL_SEARCH_DEPTH`: search depth for evaluation and checkpoint matches
+- `CHECKPOINT_EPISODE_INTERVAL`: online checkpoint cadence
+- `CHECKPOINT_EPOCH_INTERVAL`: offline checkpoint cadence
+- `OPPONENT_NUMBER`: number of older checkpoints used for pre-save self-competition
+- `CHECKPOINT_MATCH_GAMES`: games played against each selected older checkpoint
+- `CHECKPOINT_BASE_SCORE`: starting score for the first checkpoint of a board size
+- `CHECKPOINT_SCORE_K`: Elo-style update factor for checkpoint scoring
+- reward values
+- dataset and model directories
+- device, batch sizes, replay capacity, and training schedule
 
-### 1. ConnectFour3DEnv (environment.py)
+Default configuration:
 
-The 3D Connect Four environment class manages the game state and implements game mechanics:
+- `BOARD_SIZE = 4`
+- `WIN_LENGTH = BOARD_SIZE`
 
-- **State Representation**: Uses a 3D tensor of size (SIZE, SIZE, SIZE) where SIZE=3, resulting in a 3x3x3 game board
-- **Game Mechanics**: Handles piece dropping with gravity (pieces stack from bottom to top)
-- **Action Space**: 9 possible actions (0-8) representing x,y coordinates on the 3x3 grid
-- **Reward System**:
-  - +1.0 for winning the game
-  - -1000.0 for board overflow (no valid moves)
-  - -0.5 for board full draw
-  - 0.0 for neutral moves
-- **Game Termination**: Ends when a player connects 4 pieces or board is full
+That gives a true `4 x 4 x 4` connect-4 game, but you can switch to any `n` with `2 <= WIN_LENGTH <= BOARD_SIZE`.
 
-### 2. DQN (DQN_network.py)
+## Project Structure
 
-The Deep Q-Network implementation features a hybrid convolutional-recurrent architecture specifically designed for 3D Connect Four gameplay:
+- `core/`: game configuration, immutable state objects, gravity, legal moves, and full 3D win detection
+- `rl/`: DQN networks, replay buffer, policies, evaluation, and trainer
+- `data/`: dataset generation, augmentation, chunked `.npz` writing, and dataset loading
+- `ui/`: minimal Pygame interface
+- `main.py`: launches the UI
+- `generate_dataset.py`: generates offline training data
+- `train.py`: runs offline pretraining and online self-play fine-tuning
 
-- **Input Layer**: Accepts a 4D tensor of shape (batch_size, SIZE, SIZE, SIZE) representing the 3D game state
-- **Preprocessing**: Reshapes the 3D state to (batch_size\*SIZE, 1, SIZE, SIZE) to treat each horizontal layer as a separate 2D image
-- **Convolutional Processing**: Two Conv2D layers with ReLU activations:
-  - First layer: 1→4 channels, kernel_size=SIZE, extracts spatial features within each layer
-  - Second layer: 4→1 channels, kernel_size=SIZE, reduces features while preserving spatial relationships
-- **Feature Integration**: Flattens the convolved features and applies a linear transformation via Linear(SIZE\*SIZE → output_dimension)
-- **Recurrent Processing**: RNN layer processes sequences of board layers to capture vertical relationships:
-  - Input size: output_dimension (SIZE²)
-  - Hidden size: SIZE\*SIZE
-  - Processes the sequence of SIZE flattened layer representations
-- **Output Layer**: Takes the output from the last time step of the RNN, producing a vector of SIZE² Q-values (one for each possible action)
-- **Architecture Purpose**: The CNN captures spatial patterns within individual board layers, while the RNN captures relationships between layers in the vertical dimension, making it suitable for the 3D Connect Four game where pieces stack vertically
+Compatibility wrappers such as `environment.py`, `rules.py`, `agents.py`, and `DQN_network.py` now forward to the new implementation.
 
-### 3. TensorBuffer (buffer.py)
+## Game Logic
 
-Efficient experience replay buffer implementation:
+The engine is the single source of truth.
 
-- **Dual Storage**: Maintains both CPU and GPU buffers to optimize memory usage
-- **Capacity Management**: 512 items in GPU buffer, 64 in CPU buffer
-- **Batch Operations**: Supports efficient batch insertion of experiences
-- **Automatic Transfer**: Moves experiences from CPU to GPU when CPU buffer is full
+- Actions are column indices in the top-down `y, x` plane
+- Gravity places each piece at the lowest empty `z`
+- Illegal moves never mutate the board
+- Legal-action masks are exposed for training and inference
+- Wins are checked against cached 3D line segments, including:
+  - axes
+  - plane diagonals
+  - space diagonals
 
-### 4. numpy_buffer (buffer.py)
+## Dataset Workflow
 
-Specialized buffer for dataset generation:
+Recommended workflow:
 
-- **File-based Storage**: Creates .npz files for training data persistence
-- **Difficulty Levels**: Manages different game situations (full, win, bad, square)
-- **Large-scale Storage**: Handles millions of game states per file
-- **Augmentation Support**: Integrates with data augmentation techniques
+1. Generate datasets
+2. Offline pretrain from datasets
+3. Continue with online self-play
 
-## Programming Logic
+Run dataset generation:
 
-### Training Process
+```bash
+python generate_dataset.py
+```
 
-1. **Self-Play Generation**: The agent plays against itself, with one side using epsilon-greedy strategy and the other using a weak opponent heuristic
-2. **Experience Collection**: All game transitions are stored in the replay buffer
-3. **Q-Learning Updates**: Network weights updated using Bellman equation:
-   ```
-   Q(s,a) = r + γ * max(Q(s',a'))
-   ```
-4. **Target Network**: Stable target computation using periodically updated target network
-5. **Epsilon Decay**: Exploration rate decreases over time from 1.0 to 0.2
+Optional override:
 
-### Reinforcement Learning Components
+```bash
+python generate_dataset.py --episodes 1500
+```
 
-#### State Representation
+Dataset files are written as chunked compressed `.npz` files under `datasets/`. Each file stores:
 
-- 3D tensor of shape (3, 3, 3) representing the game board
-- Values: 0 for empty, 1 for RED player, -1 for BLUE player
+- `states`
+- `actions`
+- `rewards`
+- `next_states`
+- `dones`
+- `legal_action_masks`
+- `next_legal_action_masks`
+- `value_signs`
+- metadata with board size, win length, and augmentation settings
 
-#### Action Space
+### Augmentation
 
-- 9 discrete actions (0-8) representing positions on the 3x3 grid
-- Actions translate to (x, y) coordinates using divmod(action, SIZE)
+The generator applies only board symmetries that preserve gravity and action alignment:
 
-#### Reward Structure
+- 90 / 180 / 270 degree rotations in the horizontal plane
+- horizontal reflection
 
-- **Win**: +1.0 reward
-- **Loss/Invalid**: -1.0 reward (for bad moves)
-- **Draw**: -0.5 reward (board full)
-- **Overflow Penalty**: -1000.0 (when board exceeds capacity)
-- **Neutral**: 0.0 for standard moves
+The code uses current-player normalized board encoding, so player-perspective symmetry is already absorbed into the representation instead of being duplicated as redundant samples.
 
-#### Experience Replay
+## Training
 
-- Stores game transitions (state, action, reward, next_state, done)
-- Samples random batches for training to reduce correlation
-- Improves learning stability and data efficiency
+Run the default pipeline:
 
-### Data Augmentation Strategies
+```bash
+python train.py
+```
 
-- **Mirror States**: Flips the board horizontally to double training samples
-- **Rotation Examples**: Generates rotated versions of experiences
-- **Difficulty-Based Sampling**: Prioritizes different game situations (full, win, bad, square)
+Useful options:
 
-### Neural Network Training
+```bash
+python train.py --offline-only
+python train.py --online-only
+python train.py --load-checkpoint
+```
 
-- **Optimizer**: Adam with learning rate 1e-3
-- **Loss Function**: Mean Squared Error between predicted and target Q-values
-- **Batch Size**: 500 samples per training iteration
-- **Target Update**: Every 100 episodes for stable training
+Training improvements over the old version:
 
-## File Structure
+- immutable replay transitions
+- legal-action masking in action selection and TD targets
+- sampled replay instead of full-buffer updates
+- alpha-beta search with heuristic leaf evaluation and optional network guidance
+- numbered checkpointing under `models/`
+- pre-save self-competition against older checkpoints
+- evaluation against random, tactical, mirror, and search-vs-raw baselines
 
-- `DQN_network.py`: Neural network architecture
-- `environment.py`: Game environment implementation
-- `agents.py`: Agent implementations
-- `buffer.py`: Experience replay buffer implementations
-- `train.py`: Main training loop
-- `generate_dataset.py`: Dataset generation utilities
-- `rules.py`: Game rule implementations
-- `weak_opponent.py`: Weak opponent heuristics
-- `generate_samples.py`: Data augmentation functions
-- `render.py`: Visualization components
-- `constants.py`: Game constants (SIZE, player values)
+### Search-assisted play
 
-## Key Algorithms
+When `SEARCH_ENABLED = True`, the trained agent does not play by taking the raw max-Q move directly. Instead it:
 
-### 1. Deep Q-Learning (DQN)
+- runs depth-limited alpha-beta search over legal actions
+- uses terminal win/loss/draw detection from the engine
+- uses a fast heuristic evaluator at leaf nodes
+- optionally blends in network Q-values for move ordering and leaf guidance
 
-- Temporal difference learning with neural network function approximation
-- Experience replay for sample efficiency
-- Target network for training stability
+This same search-backed selector is used for:
 
-### 2. Epsilon-Greedy Policy
+- gameplay in `main.py`
+- online self-play in `train.py`
+- checkpoint self-competition before saving
 
-- Balances exploration vs exploitation
-- Decays from 1.0 to 0.2 over training
+That keeps checkpoint strength aligned with the actual policy used at inference time.
 
-### 3. Experience Replay
+### Checkpoint naming
 
-- Stores past experiences in a buffer
-- Samples randomly to break temporal correlations
-- Improves data efficiency and learning stability
+Checkpoints now use this filename pattern:
 
-### 4. Target Network
+```text
+connect_{N}_{n}_dqn.pt
+```
 
-- Separate network with slowly updated weights
-- Provides stable targets for Q-learning updates
-- Updated every N episodes
+- `N` is the current `BOARD_SIZE`
+- `n` is the checkpoint ordinal
 
-## Running the Project
+Examples:
 
-1. **Training**: Run `python train.py` to begin training,you can adjust the parameters in the train function to
-   decide whether to use dataset or not.
-2. **Dataset Generation**: Run `python generate_dataset.py` to create training data
-3. **Model Evaluation**: Trained models are saved to the `models/` directory
-4. **play the game**: Adjust the agent path in the agents.py,run `python main.py` to play the game.
-   The project demonstrates how reinforcement learning can be applied to game-playing AI, with special attention to the challenges of 3D game environments and the need for efficient experience replay and neural network architectures.
+- `connect_4_1_dqn.pt`
+- `connect_4_2_dqn.pt`
+
+Checkpoint numbering is continuous across offline and online training for the same board size. If offline training produces checkpoints first, the first online checkpoint continues from the next ordinal instead of restarting at `1`.
+
+### Checkpoint scoring and self-competition
+
+Before every scheduled checkpoint save after the first checkpoint, the current in-memory model competes against the `OPPONENT_NUMBER` highest-scored older checkpoints for the same `BOARD_SIZE`.
+
+- the first checkpoint gets `CHECKPOINT_BASE_SCORE`
+- later checkpoints start from the most recent saved checkpoint score
+- each selected opponent is played for `CHECKPOINT_MATCH_GAMES`
+- the candidate score is updated with a fixed Elo-style rule using `CHECKPOINT_SCORE_K`
+- older checkpoint scores do not change retroactively
+- the checkpoint is always saved, and the match result is logged to the console
+
+The score registry is stored in:
+
+```text
+models/connect_{N}_leaderboard.json
+```
+
+This file tracks checkpoint ordinals, filenames, scores, stage metadata, and per-opponent match summaries.
+
+## Play the Game
+
+Launch the Pygame interface:
+
+```bash
+python main.py
+```
+
+Modes:
+
+- Player vs Player
+- Player vs AI
+- AI vs AI
+
+The UI keeps a similar minimal look to the original project, but now all state transitions come from the shared engine.
+
+If no trained checkpoint exists, the AI falls back to heuristic search without a network, or to the tactical baseline if search is disabled.
+
+## Tests
+
+Run the regression tests:
+
+```bash
+python -m unittest discover tests
+```
+
+The tests cover:
+
+- gravity and invalid-move behavior
+- 3D diagonal win detection
+- player-view symmetry
+- augmentation/action remapping
+- dataset generation smoke test
+- checkpoint save/load smoke test
+- search legality, immediate win/block, and center-preference scenarios
+
+## Compute Notes
+
+- Dataset generation is CPU-friendly and chunked to avoid the old monolithic buffers.
+- Offline pretraining benefits from a GPU but runs on CPU as well.
+- Larger `BOARD_SIZE` values increase both the action space (`n^2`) and board volume (`n^3`), so training cost rises quickly.
+- For large boards, start with more offline data and longer online fine-tuning.

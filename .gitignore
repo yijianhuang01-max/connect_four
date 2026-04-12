@@ -1,6 +1,8 @@
 datasets/
 datasets.zip
 .vscode/
-models/
+models/*
+!models/connect_4_8_dqn.pt
+!models/connect_4_leaderboard.json
 __pycache__/
 *.pyc
